@@ -1,5 +1,5 @@
-// VidScope Content Script v2.0 - PRODUCTION READY
-// Injects the VidScope analysis panel directly into YouTube's #secondary sidebar
+// VidScope Content Script v2.1 - UPDATED FOR CURRENT YOUTUBE
+// Injects the VidScope analysis panel directly into YouTube's sidebar
 
 const API_BASE = "https://www.googleapis.com/youtube/v3";
 const DEFAULT_API_KEY = "AIzaSyCt654ZlHq3NLgzf4H0vl2q7iYtlgkltqE";
@@ -188,6 +188,38 @@ function clamp(v,a,b){ return Math.min(Math.max(v,a),b); }
 
 // ─── UI Builder ───────────────────────────────────────────────────────────────
 
+function findSidebar() {
+  // Try all possible YouTube sidebar selectors
+  const selectors = [
+    "#secondary",
+    "#secondary-inner",
+    "ytd-watch-next-secondary-results-renderer",
+    "ytd-watch-next-secondary-results-renderer#secondary",
+    "#related",
+    "div#secondary",
+    "ytd-engagement-panel-section-list-renderer"
+  ];
+  
+  for (const selector of selectors) {
+    const el = document.querySelector(selector);
+    if (el) {
+      console.log("[VidScope] Found sidebar with:", selector);
+      return el;
+    }
+  }
+  
+  // Fallback: Find any element that contains the recommendations
+  const allElements = document.querySelectorAll("#contents, ytd-item-section-renderer");
+  for (const el of allElements) {
+    if (el.closest("#secondary") || el.innerHTML.includes("recommendations")) {
+      console.log("[VidScope] Found fallback sidebar element");
+      return el;
+    }
+  }
+  
+  return null;
+}
+
 function buildPanel() {
   const wrap = document.createElement("div");
   wrap.id = "vidscope-panel";
@@ -309,7 +341,7 @@ function injectStyles() {
       background: #0B0F1A;
       border: 1px solid #1e2d45;
       border-radius: 10px;
-      margin-bottom: 12px;
+      margin: 12px;
       overflow: hidden;
       font-family: -apple-system, 'Segoe UI', system-ui, sans-serif;
       font-size: 12px;
@@ -554,9 +586,9 @@ async function runAnalysis(videoId) {
     if (errEl) {
       let errorMsg = "";
       if (err.message === "API_KEY_INVALID") {
-        errorMsg = "⚠️ API key issue. The default key may have reached daily limit. Click extension icon → Options to add your own free key.";
+        errorMsg = "⚠️ API key issue. Click extension icon → Options to add your own free key.";
       } else if (err.message === "QUOTA_EXCEEDED") {
-        errorMsg = "⚠️ Daily API quota exceeded. Add your own free API key in Options to continue.";
+        errorMsg = "⚠️ Daily API quota exceeded. Add your own free API key in Options.";
       } else {
         errorMsg = "⚠️ " + (err.message || "Analysis failed");
       }
@@ -569,14 +601,21 @@ async function runAnalysis(videoId) {
 }
 
 function injectPanel() {
-  if (document.getElementById("vidscope-panel")) return;
+  if (document.getElementById("vidscope-panel")) {
+    console.log("[VidScope] Panel already exists");
+    return;
+  }
 
-  const secondary = document.querySelector("#secondary, #secondary-inner, ytd-watch-next-secondary-results-renderer");
-  if (!secondary) return;
+  const sidebar = findSidebar();
+  if (!sidebar) {
+    console.log("[VidScope] Sidebar not found, will retry...");
+    return false;
+  }
 
+  console.log("[VidScope] Injecting panel into sidebar");
   injectStyles();
   const panel = buildPanel();
-  secondary.prepend(panel);
+  sidebar.prepend(panel);
   panelInjected = true;
 
   const toggleBtn = document.getElementById("vs-toggle");
@@ -595,32 +634,33 @@ function injectPanel() {
     currentVideoId = videoId;
     runAnalysis(videoId);
   }
+  
+  return true;
 }
 
 // SPA Navigation - Performance optimized
 let lastUrl = location.href;
-new MutationObserver(() => {
-  const url = location.href;
-  if (url !== lastUrl) {
-    lastUrl = url;
-    if (url.includes('/watch?v=')) {
-      setTimeout(() => checkPage(), 300);
-    }
-  }
-}).observe(document, { subtree: true, childList: true });
-
-document.addEventListener("yt-navigate-finish", () => setTimeout(checkPage, 300));
+let injectionAttempts = 0;
+const maxAttempts = 10;
 
 function checkPage() {
   const videoId = getVideoId();
   if (!videoId) return;
 
+  // Try to inject if not done yet
   if (!document.getElementById("vidscope-panel")) {
     panelInjected = false;
-    const secondary = document.querySelector("#secondary, #secondary-inner, ytd-watch-next-secondary-results-renderer");
-    if (secondary) injectPanel();
+    const success = injectPanel();
+    
+    if (!success && injectionAttempts < maxAttempts) {
+      injectionAttempts++;
+      console.log(`[VidScope] Retry ${injectionAttempts}/${maxAttempts}`);
+      setTimeout(() => checkPage(), 1000);
+      return;
+    }
   }
 
+  // New video loaded
   if (videoId !== currentVideoId) {
     currentVideoId = videoId;
     const loading = document.getElementById("vs-loading");
@@ -633,5 +673,23 @@ function checkPage() {
   }
 }
 
+// Watch for URL changes
+new MutationObserver(() => {
+  const url = location.href;
+  if (url !== lastUrl) {
+    lastUrl = url;
+    if (url.includes('/watch?v=')) {
+      injectionAttempts = 0;
+      setTimeout(() => checkPage(), 500);
+    }
+  }
+}).observe(document, { subtree: true, childList: true });
+
+// YouTube navigation event
+document.addEventListener("yt-navigate-finish", () => {
+  injectionAttempts = 0;
+  setTimeout(checkPage, 500);
+});
+
 // Initial boot
-checkPage();
+setTimeout(checkPage, 1000);
